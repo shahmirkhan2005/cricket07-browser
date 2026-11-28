@@ -123,30 +123,45 @@
     function peer(slot) {
       let p = peers.get(slot);
       if (p) return p;
-     const pc = new RTCPeerConnection({
-  iceServers: [
-    { urls: "stun:stun.relay.metered.ca:80" },
-    {
-      urls: "turn:global.relay.metered.ca:80",
-      username: "9254ecf2691c0706cbd0d5bc",
-      credential: "hus3Ag001VuWncSz"
-    },
-    {
-      urls: "turn:global.relay.metered.ca:443",
-      username: "9254ecf2691c0706cbd0d5bc",
-      credential: "hus3Ag001VuWncSz"
-    }
-  ],
-  iceTransportPolicy: "all"
-});
-      p = { pc, dc: null, trip: trip(), rtt: 0 };
+      // Servers from the room's ticket (if any) plus Metered. The Metered list needs the TCP and TLS
+      // entries: on a network that blocks UDP (CGNAT ISPs), "turn:...:443" alone still means UDP and never
+      // connects, which is why the Metered dashboard showed 0 MB used.
+      const metered = { username: '9254ecf2691c0706cbd0d5bc', credential: 'hus3Ag001VuWncSz' };
+      const pc = new RTCPeerConnection({
+        iceServers: [
+          ...(opts.iceServers || []),
+          { urls: 'stun:stun.relay.metered.ca:80' },
+          { urls: 'turn:global.relay.metered.ca:80', ...metered },
+          { urls: 'turn:global.relay.metered.ca:80?transport=tcp', ...metered },
+          { urls: 'turn:global.relay.metered.ca:443', ...metered },
+          { urls: 'turns:global.relay.metered.ca:443?transport=tcp', ...metered },
+        ],
+        iceTransportPolicy: opts.relayOnly ? 'relay' : 'all',
+      });
+      p = { pc, dc: null, trip: trip(), rtt: 0, sig: Promise.resolve(), pending: [] };
       peers.set(slot, p);
+      // diagnostics: which candidates get gathered (host/srflx/relay), TURN errors, and the connection state
+      pc.oniceconnectionstatechange = () => {
+        console.log(`[netplay] ice to player ${slot + 1}: ${pc.iceConnectionState}`);
+        if (pc.iceConnectionState === 'failed' && me < slot) { try { pc.restartIce(); } catch { /* closed */ } }
+      };
+      pc.onnegotiationneeded = () => {   // fires for restartIce(); the first offer is made below
+        if (me < slot && pc.remoteDescription) {
+          pc.createOffer({ iceRestart: true }).then((o) => pc.setLocalDescription(o))
+            .then(() => send({ t: 'sig', to: slot, data: { sdp: pc.localDescription.toJSON() } })).catch(() => {});
+        }
+      };
+      pc.onicecandidateerror = (e) => console.warn(`[netplay] ice error ${e.errorCode} ${e.url || ''} ${e.errorText || ''}`);
       const use = (dc) => {
         p.dc = dc;
         dc.onopen = () => describePath(slot, pc);
         dc.onmessage = (ev) => { try { onMessage(JSON.parse(ev.data), p); } catch { /* bad frame */ } };
       };
-      pc.onicecandidate = (ev) => { if (ev.candidate) send({ t: 'sig', to: slot, data: { candidate: ev.candidate.toJSON() } }); };
+      pc.onicecandidate = (ev) => {
+        if (!ev.candidate) return;
+        console.log(`[netplay] local candidate: ${ev.candidate.type} ${ev.candidate.protocol}`);
+        send({ t: 'sig', to: slot, data: { candidate: ev.candidate.toJSON() } });
+      };
       pc.ondatachannel = (ev) => use(ev.channel);
       if (me < slot) {   // the lower slot makes the offer
         use(pc.createDataChannel('inputs', { ordered: false, maxRetransmits: 0 }));
@@ -165,15 +180,28 @@
         console.log(`[netplay] direct channel to player ${slot + 1}: ${local?.candidateType || '?'} -> ${remote?.candidateType || '?'}`);
       } catch (e) { console.warn('[netplay] getStats:', e); }
     }
-    async function onSignal(from, data) {
-      const { pc } = peer(from);
-      if (data.sdp) {
-        await pc.setRemoteDescription(data.sdp);
-        if (data.sdp.type === 'offer') {
-          await pc.setLocalDescription(await pc.createAnswer());
-          send({ t: 'sig', to: from, data: { sdp: pc.localDescription.toJSON() } });
+    // Signals are handled one at a time per peer: an ICE candidate that arrived while the offer or answer was
+    // still being applied used to hit a connection without a remote description and was silently dropped.
+    function onSignal(from, data) {
+      const p = peer(from);
+      const { pc } = p;
+      const addCandidate = (c) => pc.addIceCandidate(c).catch((e) => console.warn('[netplay] addIceCandidate:', e.message || e));
+      p.sig = p.sig.then(async () => {
+        if (data.sdp) {
+          await pc.setRemoteDescription(data.sdp);
+          // candidates that beat the offer/answer here (the sender's onicecandidate fires while its own
+          // setLocalDescription is still resolving, so they can overtake the SDP) were parked: apply them now
+          for (const c of p.pending.splice(0)) await addCandidate(c);
+          if (data.sdp.type === 'offer') {
+            await pc.setLocalDescription(await pc.createAnswer());
+            send({ t: 'sig', to: from, data: { sdp: pc.localDescription.toJSON() } });
+          }
+        } else if (data.candidate) {
+          if (pc.remoteDescription) await addCandidate(data.candidate);
+          else p.pending.push(data.candidate);
         }
-      } else if (data.candidate) await pc.addIceCandidate(data.candidate).catch(() => {});
+      }).catch((e) => console.warn('webrtc:', e));
+      return p.sig;
     }
 
     function onSocketMessage(ev) {
