@@ -268,7 +268,7 @@ export default {
       const exp = Math.floor(Date.now() / 1000) + TICKET_SECONDS;
       const ticket = `${exp}.${await hmac(secret, `netplay:${exp}`)}`;
       return respond(JSON.stringify({ ticket, iceServers: await iceServers(env) }), 200,
-        { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...cors(request, env), 'Access-Control-Allow-Origin': '*' }));
+        { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...cors(request, env), 'Access-Control-Allow-Origin': '*' });
     }
     return respond('Netplay room server. Open the game page with ?netplay=' + url.origin, 404);
   },
