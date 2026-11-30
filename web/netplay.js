@@ -126,7 +126,7 @@
       // Servers from the room's ticket (if any) plus Metered. The Metered list needs the TCP and TLS
       // entries: on a network that blocks UDP (CGNAT ISPs), "turn:...:443" alone still means UDP and never
       // connects, which is why the Metered dashboard showed 0 MB used.
-      const metered = { username: '9254ecf2691c0706cbd0d5bc', credential: 'hus3Ag001VuWncSz' };
+      const metered = { username: '3e5ddc23357447ee568158bb', credential: 'uqq5y+E49Ea1ADIT' };
       const pc = new RTCPeerConnection({
         iceServers: [
           ...(opts.iceServers || []),
