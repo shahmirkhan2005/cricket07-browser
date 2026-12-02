@@ -49,10 +49,25 @@
     let me = -1;
     const early = [];         // input batches that arrive before the game is attached
     const roomTrip = trip();
+    let lastRemote = 0, lastVia = '', gapNoted = 0;   // diagnostics: when and over what the last remote input arrived
     let rtt = 0, reported = 0;   // round trip to the room (90th percentile), and the value the room last heard
     const peers = new Map();  // slot -> { pc, dc, trip, rtt }
     const p2pReported = {};
     const send = (m) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
+    // Diagnostics for freezes ("waiting for players" for seconds): say on the console, at the moment it
+    // happens, whether this page itself was frozen or throttled, or the other side stopped sending.
+    let loopT = performance.now();
+    const watchdog = setInterval(() => {
+      const now = performance.now();
+      const lag = now - loopT - 250;
+      loopT = now;
+      if (lag > 1000) console.warn(`[netplay] THIS page was frozen or throttled for ${Math.round(lag)} ms (hidden=${typeof document !== 'undefined' && document.hidden})`);
+      if (started && lastRemote && Date.now() - lastRemote > 3000 && Date.now() - gapNoted > 5000) {
+        gapNoted = Date.now();
+        const dcs = [...peers.entries()].map(([sl, p]) => `p${sl + 1}: dc=${p.dc?.readyState} ice=${p.pc.iceConnectionState}`).join(', ');
+        console.warn(`[netplay] no input from the other player for ${Math.round((Date.now() - lastRemote) / 1000)} s (last via ${lastVia}); room socket=${ws ? ws.readyState : 'none'}, silent ${Math.round((Date.now() - heard) / 1000)} s; ${dcs}; hidden=${typeof document !== 'undefined' && document.hidden}`);
+      }
+    }, 250);
     const ping = setInterval(() => {
       // in a game, a room connection that has gone quiet (pongs come 4 times a second) is dead even if the
       // browser hasn't noticed yet: drop it and reconnect
@@ -82,8 +97,9 @@
       };
       ws.onclose = () => {
         if (started && !closing) { reconnect(); return; }
-        if (timer) clearInterval(timer);
+        if (timer) { if (timer.terminate) timer.terminate(); else clearInterval(timer); }
         clearInterval(ping);
+        clearInterval(watchdog);
         for (const p of peers.values()) p.pc?.close();
         opts.onClose?.();
       };
@@ -105,7 +121,7 @@
 
     function onMessage(m, from) {
       if (from && opts.testLoss && Math.random() < opts.testLoss) return;
-      if (m.t === 'in') { if (game) deliver(game, m); else early.push(m); }
+      if (m.t === 'in') { lastRemote = Date.now(); lastVia = from ? 'direct' : 'room'; if (game) deliver(game, m); else early.push(m); }
       else if (m.t === 'ping' && from) from.dc.send(JSON.stringify({ t: 'pong', ts: m.ts }));
       else if (m.t === 'pong') {
         const ms = Date.now() - m.ts;
@@ -263,7 +279,11 @@
         game = M;
         M.c07NetplayPump = pump;
         for (const m of early.splice(0)) deliver(M, m);
-        timer = setInterval(pump, pollMs);
+        // from a Worker where there is one: a hidden page's setInterval runs once a second
+        try {
+          timer = new Worker(URL.createObjectURL(new Blob([`setInterval(() => postMessage(0), ${pollMs});`], { type: 'text/javascript' })));
+          timer.onmessage = () => pump();
+        } catch { timer = setInterval(pump, pollMs); }
       },
       close() { closing = true; ws.close(); },
       testDrop() { abandon(); },   // tests: lose the room connection as a network drop would
