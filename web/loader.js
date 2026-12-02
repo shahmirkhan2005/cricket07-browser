@@ -76,6 +76,17 @@ const hasLite = (manifest) => manifest.files.some((f) => f.mode === 'lite');
 const partUrl = (rel, k, v) => gameUrl(`${rel}.${String(k).padStart(3, '0')}.gz`, v);
 const netSize = (f) => (f.parts ? f.parts.reduce((s, n) => s + n, 0) : f.size);   // bytes to download
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A timer that keeps its pace when the page is hidden, covered by another window or minimised: the browser
+// clamps a hidden page's setInterval to once a second, but a Worker's timer isn't clamped. Used for what
+// online play can't wait on (presenting lockstep frames): a throttled player runs at 1 frame a second and
+// every other player waits for them ("waiting for players", stalls climbing by one a second).
+const workerInterval = (ms, fn) => {
+  try {
+    const w = new Worker(URL.createObjectURL(new Blob([`setInterval(() => postMessage(0), ${ms});`], { type: 'text/javascript' })));
+    w.onmessage = () => fn();
+    return w;
+  } catch { return setInterval(fn, ms); }
+};
 
 async function fetchOk(url, headers = {}) {
   const res = await fetch(url, { headers, cache: 'no-store' });
@@ -855,7 +866,7 @@ async function run(session) {
   setInterval(() => { if (session) poll(M); M._c07_gpu_pump(0); }, 1);
   // Online, a hidden tab still has to present frames (browsers pause requestAnimationFrame there), or the
   // lockstep would freeze every other player with it.
-  if (session) setInterval(() => { if (document.hidden) { poll(M); M._c07_gpu_pump(1); } }, 16);
+  if (session) workerInterval(16, () => { if (document.hidden) { poll(M); M._c07_gpu_pump(1); } });
   canvas.focus();
   window.c07 = M;
   setInterval(() => kickCollector('periodic'), 90000);
